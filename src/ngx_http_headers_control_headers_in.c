@@ -249,6 +249,10 @@ ngx_http_headers_control_set_header_helper(ngx_http_request_t *r,
     matched = NULL;
 
     if (hv->opcode == ngx_http_headers_control_opcode_append) {
+        if (value->len == 0) {
+            return NGX_OK;
+        }
+
         goto create;
     }
 
@@ -355,13 +359,7 @@ create:
 
     dd("created new header for %.*s", (int) hv->key.len, hv->key.data);
 
-    if (value->len == 0) {
-        h->hash = 0;
-
-    } else {
-        h->hash = hv->hash;
-    }
-
+    h->hash = hv->hash;
     h->key = hv->key;
     h->value = *value;
 #if defined(nginx_version) && nginx_version >= 1023000
