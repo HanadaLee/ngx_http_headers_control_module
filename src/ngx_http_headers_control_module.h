@@ -3,10 +3,11 @@
  */
 
 
-#ifndef NGX_HTTP_HEADERS_CONTROL_MODULE_H
-#define NGX_HTTP_HEADERS_CONTROL_MODULE_H
+#ifndef _NGX_HTTP_HEADERS_CONTROL_MODULE_H_INCLUDED_
+#define _NGX_HTTP_HEADERS_CONTROL_MODULE_H_INCLUDED_
 
 
+#include <ngx_config.h>
 #include <ngx_core.h>
 #include <ngx_http.h>
 #include <assert.h>
@@ -24,12 +25,13 @@ typedef enum {
     ngx_http_headers_control_opcode_append,
     ngx_http_headers_control_opcode_rewrite,
     ngx_http_headers_control_opcode_pass
-} ngx_http_headers_control_opcode_t;
+} ngx_http_headers_control_opcode_e;
 
 
 typedef struct {
     ngx_uint_t                             *bits;
     ngx_uint_t                              size;
+    ngx_uint_t                              word;
 } ngx_http_headers_control_bitmap_t;
 
 
@@ -70,7 +72,7 @@ struct ngx_http_headers_control_header_val_s {
     ngx_str_t                               key;
     ngx_http_headers_control_set_header_pt  handler;
     ngx_uint_t                              offset;
-    ngx_http_headers_control_opcode_t       opcode;
+    ngx_http_headers_control_opcode_e       opcode;
 #if (NGX_EXPR)
     ngx_expr_when_id_t                      expr_id;
 #else
@@ -78,8 +80,7 @@ struct ngx_http_headers_control_header_val_s {
     ngx_flag_t                              negative;
 #endif
     ngx_flag_t                              next;
-    ngx_uint_t                              id;
-    ngx_http_headers_control_bitmap_t      *_rt_locked;
+    ngx_uint_t                              slot;
     unsigned                                wildcard:1;
 };
 
@@ -102,4 +103,4 @@ extern ngx_module_t  ngx_http_headers_control_module;
 #endif
 
 
-#endif /* NGX_HTTP_HEADERS_CONTROL_MODULE_H */
+#endif /* _NGX_HTTP_HEADERS_CONTROL_MODULE_H_INCLUDED_ */

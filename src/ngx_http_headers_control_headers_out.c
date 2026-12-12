@@ -4,9 +4,6 @@
  */
 
 
-#ifndef DDEBUG
-#define DDEBUG 0
-#endif
 #include "ddebug.h"
 
 
@@ -107,8 +104,7 @@ ngx_http_headers_control_set_handlers[] = {
 
 ngx_int_t
 ngx_http_headers_control_exec_output_header(ngx_http_request_t *r,
-    ngx_http_headers_control_header_val_t *hv,
-    ngx_http_headers_control_bitmap_t *locked)
+    ngx_http_headers_control_header_val_t *hv)
 {
     ngx_str_t  value;
 
@@ -150,8 +146,6 @@ ngx_http_headers_control_exec_output_header(ngx_http_request_t *r,
         value.len--;  /* remove the trailing '\0' added by
                          ngx_http_headers_control_parse_header */
     }
-
-    hv->_rt_locked = locked;
 
     return hv->handler(r, hv, &value);
 }
@@ -475,7 +469,7 @@ ngx_http_headers_control_set_content_type_header(ngx_http_request_t *r,
     p = value->data;
     end = p + value->len;
 
-    for (; p != end; p++) {
+    for ( /* void */ ; p != end; p++) {
 
         if (*p != ';') {
             continue;

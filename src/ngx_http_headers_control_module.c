@@ -4,9 +4,6 @@
  */
 
 
-#ifndef DDEBUG
-#define DDEBUG 0
-#endif
 #include "ddebug.h"
 
 
@@ -107,7 +104,7 @@ static ngx_int_t
 ngx_http_headers_control_filter(ngx_http_request_t *r)
 {
     ngx_int_t                               rc;
-    ngx_uint_t                              i, j;
+    ngx_uint_t                              i;
     ngx_http_headers_control_loc_conf_t    *conf;
     ngx_http_headers_control_header_val_t  *h;
     ngx_http_headers_control_bitmap_t       locked;
@@ -123,37 +120,23 @@ ngx_http_headers_control_filter(ngx_http_request_t *r)
 
     h = conf->headers_out->elts;
 
-    ngx_http_headers_control_bitmap_init(&locked, conf->headers_out_cnt,
-                                         r->pool);
+    if (ngx_http_headers_control_bitmap_init(&locked, conf->headers_out_cnt,
+                                             r->pool)
+        != NGX_OK)
+    {
+        return NGX_ERROR;
+    }
 
     for (i = 0; i < conf->headers_out->nelts; i++) {
 
-        /* wildcard rules always execute, no locking checks */
-        if (!h[i].wildcard) {
-
-            /* exact rule: check if locked by a previous exact rule */
-            for (j = 0; j < i; j++) {
-                if (h[j].wildcard) {
-                    continue;
-                }
-
-                if (h[j].key.len == h[i].key.len
-                    && ngx_strncasecmp(h[j].key.data, h[i].key.data,
-                                       h[i].key.len) == 0
-                    && ngx_http_headers_control_bitmap_isset(&locked,
-                                                             h[j].id)
-                       == NGX_OK)
-                {
-                    break;
-                }
-            }
-
-            if (j < i) {
-                continue;
-            }
+        if (h[i].slot != NGX_CONF_UNSET_UINT
+            && ngx_http_headers_control_bitmap_isset(&locked, h[i].slot)
+               == NGX_OK)
+        {
+            continue;
         }
 
-        rc = ngx_http_headers_control_exec_output_header(r, &h[i], &locked);
+        rc = ngx_http_headers_control_exec_output_header(r, &h[i]);
 
         if (rc == NGX_ERROR) {
             return rc;
@@ -163,10 +146,8 @@ ngx_http_headers_control_filter(ngx_http_request_t *r)
             continue;
         }
 
-        /* update locked state (exact rules only, wildcard never locks) */
-        if (!h[i].wildcard && !h[i].next) {
-            locked.bits[h[i].id / NGX_INT_T_LEN]
-                |= (ngx_uint_t) 1 << (h[i].id % NGX_INT_T_LEN);
+        if (!h[i].next) {
+            ngx_http_headers_control_bitmap_set(&locked, h[i].slot);
         }
     }
 
@@ -205,10 +186,10 @@ ngx_http_headers_control_create_loc_conf(ngx_conf_t *cf)
 }
 
 
-static void
+static ngx_int_t
 ngx_http_headers_control_merge_one_array(ngx_conf_t *cf,
     ngx_array_t **curr_headers, ngx_array_t *prev_headers,
-    ngx_uint_t *curr_cnt, ngx_uint_t prev_cnt)
+    ngx_uint_t *curr_cnt)
 {
     ngx_flag_t                              conditional;
     ngx_uint_t                              i, j;
@@ -222,7 +203,12 @@ ngx_http_headers_control_merge_one_array(ngx_conf_t *cf,
     h = (*curr_headers)->elts;
     prev_h = prev_headers->elts;
 
-    ngx_http_headers_control_bitmap_init(&disable_map, prev_cnt, cf->pool);
+    if (ngx_http_headers_control_bitmap_init(&disable_map, prev_len,
+                                             cf->pool)
+        != NGX_OK)
+    {
+        return NGX_ERROR;
+    }
 
     /*
      * A child unconditional exact rule without -n disables parent exact
@@ -247,16 +233,14 @@ ngx_http_headers_control_merge_one_array(ngx_conf_t *cf,
                 && ngx_strncasecmp(h[i].key.data, prev_h[j].key.data,
                                    h[i].key.len) == 0)
             {
-                ngx_http_headers_control_bitmap_set(&disable_map,
-                                                    prev_h[j].id);
+                ngx_http_headers_control_bitmap_set(&disable_map, j);
             }
         }
     }
 
     copy_count = 0;
     for (j = 0; j < prev_len; j++) {
-        if (ngx_http_headers_control_bitmap_isset(&disable_map,
-                                                   prev_h[j].id)
+        if (ngx_http_headers_control_bitmap_isset(&disable_map, j)
             != NGX_OK)
         {
             copy_count++;
@@ -264,15 +248,16 @@ ngx_http_headers_control_merge_one_array(ngx_conf_t *cf,
     }
 
     if (copy_count > 0) {
-        (void) ngx_array_push_n(*curr_headers, copy_count);
+        if (ngx_array_push_n(*curr_headers, copy_count) == NULL) {
+            return NGX_ERROR;
+        }
 
         h = (*curr_headers)->elts;
 
         /* append non-disabled parent rules after child rules */
         pos = orig_len;
         for (j = 0; j < prev_len; j++) {
-            if (ngx_http_headers_control_bitmap_isset(&disable_map,
-                                                       prev_h[j].id)
+            if (ngx_http_headers_control_bitmap_isset(&disable_map, j)
                 != NGX_OK)
             {
                 h[pos++] = prev_h[j];
@@ -280,11 +265,11 @@ ngx_http_headers_control_merge_one_array(ngx_conf_t *cf,
         }
     }
 
-    for (i = 0; i < (*curr_headers)->nelts; i++) {
-        h[i].id = i;
+    for (i = orig_len; i < (*curr_headers)->nelts; i++) {
+        ngx_http_headers_control_index(*curr_headers, curr_cnt, i);
     }
 
-    *curr_cnt = (*curr_headers)->nelts;
+    return NGX_OK;
 }
 
 
@@ -300,9 +285,14 @@ ngx_http_headers_control_merge_loc_conf(ngx_conf_t *cf, void *parent,
         conf->headers_out_cnt = prev->headers_out_cnt;
 
     } else if (prev->headers_out && prev->headers_out->nelts) {
-        ngx_http_headers_control_merge_one_array(cf,
-            &conf->headers_out, prev->headers_out,
-            &conf->headers_out_cnt, prev->headers_out_cnt);
+        if (ngx_http_headers_control_merge_one_array(cf,
+                                                     &conf->headers_out,
+                                                     prev->headers_out,
+                                                     &conf->headers_out_cnt)
+            != NGX_OK)
+        {
+            return NGX_CONF_ERROR;
+        }
     }
 
     if (conf->headers_in == NULL || conf->headers_in->nelts == 0) {
@@ -310,9 +300,14 @@ ngx_http_headers_control_merge_loc_conf(ngx_conf_t *cf, void *parent,
         conf->headers_in_cnt = prev->headers_in_cnt;
 
     } else if (prev->headers_in && prev->headers_in->nelts) {
-        ngx_http_headers_control_merge_one_array(cf,
-            &conf->headers_in, prev->headers_in,
-            &conf->headers_in_cnt, prev->headers_in_cnt);
+        if (ngx_http_headers_control_merge_one_array(cf,
+                                                     &conf->headers_in,
+                                                     prev->headers_in,
+                                                     &conf->headers_in_cnt)
+            != NGX_OK)
+        {
+            return NGX_CONF_ERROR;
+        }
     }
 
     return NGX_CONF_OK;
@@ -371,7 +366,7 @@ static ngx_int_t
 ngx_http_headers_control_handler(ngx_http_request_t *r)
 {
     ngx_int_t                               rc;
-    ngx_uint_t                              i, j;
+    ngx_uint_t                              i;
     ngx_http_headers_control_loc_conf_t    *conf;
     ngx_http_headers_control_main_conf_t   *hmcf;
     ngx_http_headers_control_header_val_t  *h;
@@ -428,36 +423,23 @@ ngx_http_headers_control_handler(ngx_http_request_t *r)
 
     h = conf->headers_in->elts;
 
-    ngx_http_headers_control_bitmap_init(&locked, conf->headers_in_cnt,
-                                         r->pool);
+    if (ngx_http_headers_control_bitmap_init(&locked, conf->headers_in_cnt,
+                                             r->pool)
+        != NGX_OK)
+    {
+        return NGX_ERROR;
+    }
 
     for (i = 0; i < conf->headers_in->nelts; i++) {
 
-        /* wildcard rules always execute, no locking checks */
-        if (!h[i].wildcard) {
-            /* exact rule: check if locked by a previous exact rule */
-            for (j = 0; j < i; j++) {
-                if (h[j].wildcard) {
-                    continue;
-                }
-
-                if (h[j].key.len == h[i].key.len
-                    && ngx_strncasecmp(h[j].key.data, h[i].key.data,
-                                       h[i].key.len) == 0
-                    && ngx_http_headers_control_bitmap_isset(&locked,
-                                                             h[j].id)
-                       == NGX_OK)
-                {
-                    break;
-                }
-            }
-
-            if (j < i) {
-                continue;
-            }
+        if (h[i].slot != NGX_CONF_UNSET_UINT
+            && ngx_http_headers_control_bitmap_isset(&locked, h[i].slot)
+               == NGX_OK)
+        {
+            continue;
         }
 
-        rc = ngx_http_headers_control_exec_input_header(r, &h[i], &locked);
+        rc = ngx_http_headers_control_exec_input_header(r, &h[i]);
 
         if (rc == NGX_ERROR) {
             return rc;
@@ -467,10 +449,8 @@ ngx_http_headers_control_handler(ngx_http_request_t *r)
             continue;
         }
 
-        /* update locked state (exact rules only, wildcard never locks) */
-        if (!h[i].wildcard && !h[i].next) {
-            locked.bits[h[i].id / NGX_INT_T_LEN]
-                |= (ngx_uint_t) 1 << (h[i].id % NGX_INT_T_LEN);
+        if (!h[i].next) {
+            ngx_http_headers_control_bitmap_set(&locked, h[i].slot);
         }
     }
 

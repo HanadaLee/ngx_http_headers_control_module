@@ -1,11 +1,9 @@
+
 /*
  * Copyright (C) Yichun Zhang (agentzh)
  */
 
 
-#ifndef DDEBUG
-#define DDEBUG 0
-#endif
 #include "ddebug.h"
 
 
@@ -16,7 +14,7 @@ ngx_int_t
 ngx_http_headers_control_parse_header(ngx_conf_t *cf, ngx_str_t *cmd_name,
     ngx_str_t *key, ngx_str_t *value,
     ngx_http_headers_control_header_val_t *hv,
-    ngx_http_headers_control_opcode_t opcode,
+    ngx_http_headers_control_opcode_e opcode,
     ngx_http_headers_control_set_header_t *handlers)
 {
     ngx_uint_t                           i;
@@ -119,13 +117,13 @@ ngx_http_headers_control_parse_directive(ngx_conf_t *cf,
     ngx_http_headers_control_header_val_t   *hv;
     ngx_str_t                               *arg;
     ngx_str_t                               *cmd_name;
-    ngx_http_headers_control_opcode_t        opcode;
+    ngx_http_headers_control_opcode_e        opcode;
     ngx_str_t                                key = ngx_null_string;
     ngx_str_t                                value = ngx_null_string;
     ngx_flag_t                               is_builtin_header;
     ngx_int_t                                rc;
 
-#if !(NGX_EXPR)
+#if (!(NGX_EXPR))
     ngx_http_compile_complex_value_t         ccv;
     ngx_str_t                                s;
 #endif
@@ -236,7 +234,7 @@ ngx_http_headers_control_parse_directive(ngx_conf_t *cf,
         value = arg[cur++];
     }
 
-#if !(NGX_EXPR)
+#if (!(NGX_EXPR))
 
     /* optional if= / if!= condition */
     if (cf->args->nelts > cur) {
@@ -317,9 +315,9 @@ ngx_http_headers_control_parse_directive(ngx_conf_t *cf,
         }
     }
 
-    /* assign rule id (reindexed during merge) */
     cnt = is_input ? &hlcf->headers_in_cnt : &hlcf->headers_out_cnt;
-    hv->id = (*cnt)++;
+    ngx_http_headers_control_index(*headers, cnt,
+                                   (*headers)->nelts - 1);
 
     hmcf = ngx_http_conf_get_module_main_conf(cf,
                                               ngx_http_headers_control_module);
@@ -335,23 +333,62 @@ ngx_http_headers_control_parse_directive(ngx_conf_t *cf,
 }
 
 
+void
+ngx_http_headers_control_index(ngx_array_t *headers,
+    ngx_uint_t *count, ngx_uint_t i)
+{
+    ngx_uint_t                              j;
+    ngx_http_headers_control_header_val_t  *h;
+
+    h = headers->elts;
+    h[i].slot = NGX_CONF_UNSET_UINT;
+
+    if (h[i].wildcard) {
+        return;
+    }
+
+    /* Only repeated exact names need a bit in the request mask. */
+    for (j = 0; j < i; j++) {
+        if (h[j].wildcard || h[j].key.len != h[i].key.len
+            || ngx_strncasecmp(h[j].key.data, h[i].key.data, h[i].key.len)
+               != 0)
+        {
+            continue;
+        }
+
+        if (h[j].slot == NGX_CONF_UNSET_UINT) {
+            h[j].slot = (*count)++;
+        }
+
+        h[i].slot = h[j].slot;
+        return;
+    }
+}
+
+
 /* bitmap helpers */
 
-void
+ngx_int_t
 ngx_http_headers_control_bitmap_init(ngx_http_headers_control_bitmap_t *bm,
     ngx_uint_t size, ngx_pool_t *pool)
 {
     ngx_uint_t  n;
 
-    n = (size + NGX_INT_T_LEN - 1) / NGX_INT_T_LEN;
-    bm->bits = ngx_pcalloc(pool, n * sizeof(ngx_uint_t));
+    bm->size = size;
 
-    if (bm->bits == NULL) {
-        bm->size = 0;
-        return;
+    if (size <= NGX_PTR_SIZE * 8) {
+        bm->word = 0;
+        bm->bits = &bm->word;
+        return NGX_OK;
     }
 
-    bm->size = size;
+    n = (size - 1) / (NGX_PTR_SIZE * 8) + 1;
+    bm->bits = ngx_pcalloc(pool, n * sizeof(ngx_uint_t));
+    if (bm->bits == NULL) {
+        return NGX_ERROR;
+    }
+
+    return NGX_OK;
 }
 
 
@@ -359,9 +396,9 @@ void
 ngx_http_headers_control_bitmap_set(ngx_http_headers_control_bitmap_t *bm,
     ngx_uint_t bit)
 {
-    if (bm->bits && bit < bm->size) {
-        bm->bits[bit / NGX_INT_T_LEN]
-            |= (ngx_uint_t) 1 << (bit % NGX_INT_T_LEN);
+    if (bit < bm->size) {
+        bm->bits[bit / (NGX_PTR_SIZE * 8)]
+            |= (ngx_uint_t) 1 << (bit % (NGX_PTR_SIZE * 8));
     }
 }
 
@@ -370,12 +407,12 @@ ngx_int_t
 ngx_http_headers_control_bitmap_isset(ngx_http_headers_control_bitmap_t *bm,
     ngx_uint_t bit)
 {
-    if (bm->bits == NULL || bit >= bm->size) {
+    if (bit >= bm->size) {
         return NGX_DECLINED;
     }
 
-    if ((bm->bits[bit / NGX_INT_T_LEN]
-         & ((ngx_uint_t) 1 << (bit % NGX_INT_T_LEN)))
+    if ((bm->bits[bit / (NGX_PTR_SIZE * 8)]
+         & ((ngx_uint_t) 1 << (bit % (NGX_PTR_SIZE * 8))))
         == 0)
     {
         return NGX_DECLINED;
